@@ -53,9 +53,10 @@
     screen: "menu", // "menu" | "quiz" | "result"
     selectedCount: SUBJECT.defaultCount || 40,
     selectedModule: "all",
+    selectedTf: "all",
     composition: "new100", // "new100" | "mix7030"
     shuffleQuestions: true,
-    shuffleOptions: true,
+    shuffleOptions: SUBJECT.shuffleOptionsDefault !== false,
     showTimer: true,
     questions: [], // Prepared session questions
     currentIndex: 0,
@@ -87,6 +88,57 @@
     return safe;
   }
 
+  function formatQuestionBody(str) {
+    const raw = String(str || "");
+    if (!SUBJECT.codeFormatting) return formatContent(raw);
+    const lines = raw.split("\n");
+    if (lines.length === 1) return formatContent(raw);
+    let html = "";
+    let codeBuf = [];
+    const codeLineRegex = /^(\.\.\.|int |double|public |if\s*\(|if\s+|else|for\s*\(|while\s*\(|System\.|return |\{|\}|\/\/|Nilai|Input |Luas |panjang|Lebar|cetak |kondisi |a = |BooleanLogic|prog\.java|\d+\.\s|5\.1|2\.3 |6\.68 |7\.50 |1\.01|5\.8|2 > 3|20 % 2|hasil = )/;
+    const flushCode = () => {
+      if (codeBuf.length > 0) {
+        html += `<pre class="code-block"><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`;
+        codeBuf = [];
+      }
+    };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const isCode = codeLineRegex.test(trimmed) || line.startsWith("  ");
+      if (isCode) {
+        codeBuf.push(line);
+      } else {
+        flushCode();
+        if (trimmed) html += `<p class="q-para">${formatContent(line)}</p>`;
+      }
+    }
+    flushCode();
+    return html;
+  }
+
+  function formatOptionText(optText) {
+    const str = String(optText || "");
+    if (SUBJECT.codeFormatting && str.includes("\n")) {
+      return `<pre class="opt-code"><code>${escapeHtml(str)}</code></pre>`;
+    }
+    return formatContent(str);
+  }
+
+  function renderDiagram(diagramId) {
+    if (!diagramId || !SUBJECT.diagrams || !SUBJECT.diagrams[diagramId]) return "";
+    return `<div class="q-diagram-box">${SUBJECT.diagrams[diagramId]}</div>`;
+  }
+
+  function renderTable(tbl, extraClass = "") {
+    if (!tbl || !Array.isArray(tbl.headers) || !Array.isArray(tbl.rows)) return "";
+    const headersHtml = tbl.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
+    const rowsHtml = tbl.rows
+      .map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`)
+      .join("");
+    const cls = extraClass ? `table-wrap ${extraClass}` : "table-wrap";
+    return `<div class="${cls}"><table class="q-table"><thead><tr>${headersHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  }
+
   function randomInt(maxExclusive) {
     if (window.crypto && window.crypto.getRandomValues) {
       const buf = new Uint32Array(1);
@@ -112,10 +164,17 @@
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
-  function getPool(modFilter) {
-    if (modFilter === "all") return SUBJECT.questions;
-    const modNum = Number(modFilter);
-    return SUBJECT.questions.filter((q) => q.modul === modNum);
+  function getPool(modFilter, tfFilter = state.selectedTf) {
+    let list = SUBJECT.questions;
+    if (modFilter !== "all") {
+      const modNum = Number(modFilter);
+      list = list.filter((q) => q.modul === modNum);
+    }
+    if (tfFilter && tfFilter !== "all") {
+      const tfNum = Number(tfFilter);
+      list = list.filter((q) => q.tf === tfNum);
+    }
+    return list;
   }
 
   function getModuleTitle(modNum) {
@@ -153,7 +212,7 @@
       <main class="container main-shell">
         <!-- SCREEN 1: MENU -->
         <section id="screen-menu" class="stack-lg fade-in">
-          <div class="card">
+          <div class="card hero-card">
             <div class="hero-badges">
               <span class="pill pill-accent">${escapeHtml(SUBJECT.code)} • ${SUBJECT.questions.length} Bank Soal</span>
               <span class="pill pill-neutral" id="badge-session-num">Sesi ke-1</span>
@@ -232,6 +291,14 @@
                     <label for="select-module" class="config-title">3. Cakupan Modul</label>
                   </div>
                   <select id="select-module" class="select-input"></select>
+                  ${
+                    Array.isArray(SUBJECT.tfFilters) && SUBJECT.tfFilters.length > 0
+                      ? `<div class="tf-filter-wrap">
+                           <label for="select-tf" class="tf-filter-label">Filter Tes Formatif</label>
+                           <select id="select-tf" class="select-input"></select>
+                         </div>`
+                      : ""
+                  }
                 </div>
                 <div>
                   <div class="config-head">
@@ -243,7 +310,7 @@
                       <span>Acak urutan pertanyaan</span>
                     </label>
                     <label class="check-row">
-                      <input type="checkbox" id="opt-shuffle-opts" checked />
+                      <input type="checkbox" id="opt-shuffle-opts" ${state.shuffleOptions ? "checked" : ""} />
                       <span>Acak urutan pilihan A/B/C/D</span>
                     </label>
                     <label class="check-row">
@@ -310,7 +377,9 @@
               <span id="q-id-label" class="config-sub">Kode: M1</span>
             </div>
 
-            <h2 id="q-text" class="q-text"></h2>
+            <div id="q-text" class="q-text" role="heading" aria-level="2"></div>
+            <div id="q-diagram-wrap"></div>
+            <div id="q-table-wrap"></div>
             <div id="q-options" class="options-list"></div>
 
             <div id="feedback-box" class="feedback-box hidden">
@@ -457,9 +526,11 @@
     $("pool-info").textContent = `${pool.length} soal tersedia`;
 
     $("coverage-text").textContent =
-      unseenCount > 0
-        ? `${unseenCount} dari ${pool.length} soal belum keluar (${seenCount} sudah dicoba)`
-        : `Semua ${pool.length} soal sudah keluar! Sesi berikutnya memulai siklus baru.`;
+      pool.length === 0
+        ? "Tidak ada soal pada kombinasi modul dan Tes Formatif yang dipilih."
+        : unseenCount > 0
+          ? `${unseenCount} dari ${pool.length} soal belum keluar (${seenCount} sudah dicoba)`
+          : `Semua ${pool.length} soal sudah keluar! Sesi berikutnya memulai siklus baru.`;
     $("coverage-bar").style.width = `${pct}%`;
 
     // Package cards
@@ -504,7 +575,9 @@
 
     const effectiveCount =
       state.selectedCount === "all" ? pool.length : Math.min(Number(state.selectedCount), pool.length);
-    $("btn-start-label").textContent = `Mulai Kuis (${effectiveCount} Soal)`;
+    $("btn-start-quiz").disabled = effectiveCount === 0;
+    $("btn-start-label").textContent =
+      effectiveCount === 0 ? "Tidak Ada Soal Tersedia" : `Mulai Kuis (${effectiveCount} Soal)`;
 
     // History list
     if (persisted.history.length > 0) {
@@ -529,14 +602,26 @@
 
   function populateModuleDropdown() {
     const sel = $("select-module");
-    sel.innerHTML = `<option value="all">Semua Modul (Modul 1–${SUBJECT.modules.length} · Acak Proporsional)</option>`;
+    const totalByTf = getPool("all", state.selectedTf).length;
+    const rangeTxt = SUBJECT.moduleRangeLabel || `Modul 1–${SUBJECT.modules.length}`;
+    sel.innerHTML = `<option value="all">Semua Modul (${rangeTxt} · ${totalByTf} soal · Acak Proporsional)</option>`;
     SUBJECT.modules.forEach((m) => {
-      const count = SUBJECT.questions.filter((q) => q.modul === m.id).length;
+      const count = getPool(String(m.id), state.selectedTf).length;
       const opt = document.createElement("option");
       opt.value = String(m.id);
       opt.textContent = `Modul ${m.id}: ${m.title} (${count} soal)`;
       sel.appendChild(opt);
     });
+    sel.value = state.selectedModule;
+  }
+
+  function populateTfDropdown() {
+    const sel = $("select-tf");
+    if (!sel || !Array.isArray(SUBJECT.tfFilters)) return;
+    sel.innerHTML = SUBJECT.tfFilters
+      .map((f) => `<option value="${escapeHtml(f.value)}">${escapeHtml(f.label)}</option>`)
+      .join("");
+    sel.value = state.selectedTf;
   }
 
   // ==================== SELECTION ALGORITHM ====================
@@ -694,6 +779,7 @@
 
   // ==================== QUIZ RUNNER ====================
   function startQuiz(customWrongList = null) {
+    if (!customWrongList && getPool(state.selectedModule, state.selectedTf).length === 0) return;
     state.shuffleQuestions = $("opt-shuffle-q").checked;
     state.shuffleOptions = $("opt-shuffle-opts").checked;
     state.showTimer = $("opt-timer").checked;
@@ -764,7 +850,9 @@
 
     $("q-kicker").textContent = `Modul ${q.modul}: ${q.modulTitle || getModuleTitle(q.modul)} • ${q.label}`;
     $("q-id-label").textContent = `Kode: ${q.id}${q.noAsli ? ` (No. ${q.noAsli})` : ""}`;
-    $("q-text").innerHTML = formatContent(q.q);
+    $("q-text").innerHTML = formatQuestionBody(q.q);
+    $("q-diagram-wrap").innerHTML = renderDiagram(q.diagram);
+    $("q-table-wrap").innerHTML = renderTable(q.table);
 
     // Options
     $("q-options").innerHTML = item.options
@@ -785,7 +873,7 @@
         return `
           <button type="button" class="${cls}" data-opt="${idx}" ${isAnswered ? "disabled" : ""}>
             <span class="opt-letter">${LETTERS[idx]}</span>
-            <span class="opt-text">${formatContent(optText)}</span>
+            <span class="opt-text">${formatOptionText(optText)}</span>
             <span class="opt-badge">${badge}</span>
           </button>
         `;
@@ -896,11 +984,14 @@
       if (persisted.bestScore === null || score > persisted.bestScore) {
         persisted.bestScore = score;
       }
+      const modLabel =
+        state.selectedModule === "all"
+          ? SUBJECT.moduleRangeLabel || `Modul 1–${SUBJECT.modules.length}`
+          : `Modul ${state.selectedModule}`;
+      const scopeLabel =
+        state.selectedTf && state.selectedTf !== "all" ? `${modLabel} · TF ${state.selectedTf}` : modLabel;
       persisted.history.unshift({
-        scope:
-          state.selectedModule === "all"
-            ? `Modul 1–${SUBJECT.modules.length}`
-            : `Modul ${state.selectedModule}`,
+        scope: scopeLabel,
         total,
         correct,
         score,
@@ -1027,9 +1118,9 @@
         const q = item.raw;
         const ok = Boolean(ans && ans.isCorrect);
         const userText = ans
-          ? `${LETTERS[ans.chosen]}. ${formatContent(item.options[ans.chosen])}`
+          ? `${LETTERS[ans.chosen]}. ${formatOptionText(item.options[ans.chosen])}`
           : "Tidak dijawab";
-        const keyText = `${LETTERS[item.correctIndex]}. ${formatContent(item.options[item.correctIndex])}`;
+        const keyText = `${LETTERS[item.correctIndex]}. ${formatOptionText(item.options[item.correctIndex])}`;
 
         return `
           <div class="review-item ${ok ? "ok" : "err"}">
@@ -1037,7 +1128,9 @@
               <span class="config-sub"><strong>Soal #${idx + 1}</strong> • Modul ${q.modul} (${escapeHtml(q.label)})</span>
               <span class="pill ${ok ? "pill-success" : "pill-danger"}">${ok ? "✓ Benar" : "✕ Salah"}</span>
             </div>
-            <p class="review-q">${formatContent(q.q)}</p>
+            <div class="review-q">${formatQuestionBody(q.q)}</div>
+            ${renderDiagram(q.diagram)}
+            ${renderTable(q.table, "review-table-wrap")}
             <div class="review-ans ${ok ? "ok" : "err"}">
               <strong>Jawabanmu:</strong> ${userText}
             </div>
@@ -1088,6 +1181,14 @@
       state.selectedModule = e.target.value;
       renderMenu();
     });
+
+    if ($("select-tf")) {
+      $("select-tf").addEventListener("change", (e) => {
+        state.selectedTf = e.target.value;
+        populateModuleDropdown();
+        renderMenu();
+      });
+    }
 
     $("opt-shuffle-q").addEventListener("change", (e) => {
       state.shuffleQuestions = e.target.checked;
@@ -1217,6 +1318,7 @@
   // ==================== INIT ====================
   buildShell();
   populateModuleDropdown();
+  populateTfDropdown();
   bindEvents();
   renderMenu();
 })();
